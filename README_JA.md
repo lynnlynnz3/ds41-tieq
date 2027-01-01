@@ -1,6 +1,6 @@
-# KISNnoichigeki V9 — 純 `TIEQ1` (`1.531 bpw`) ＋ `TXDR-TIEQ1` 完全ロスレス差分 ＋ `PM6_Sim` 位相変調オートマトン
+# KISNnoichigeki V9 (`ds41-tieq`) — 純 `TIEQ1` (`1.531 bpw`) ＋ `EB64` 固有残差バイパス (`+0.038 bpp`) ＋ `TXDR-TIEQ1` ＋ `PM6_Sim`
 
-[🇺🇸 English](README.md) · [📦 統合アーカイブ (`KISNnoichigeki`)](https://github.com/lynnlynnz3/KISNnoichigeki) · 📦 **[ビルド済み ARM64 パッケージ (`v1.0-tieq1`, 12 MiB / 全12バイナリ)](https://github.com/lynnlynnz3/ds41-tieq/releases/tag/v1.0-tieq1)** · 📊 **[生ベンチマーク JSON](benchmarks/v9_sub1152_pm6_live_8prompt.json)**
+[🇺🇸 English](README.md) · 📦 **[独立リポジトリ (`lynnlynnz3/ds41-tieq`) & ビルド済み ARM64 パッケージ (`v1.0-tieq1`, 全13バイナリ)](https://github.com/lynnlynnz3/ds41-tieq/releases/tag/v1.0-tieq1)** · 📊 **[生ベンチマーク JSON](benchmarks/v9_sub1152_pm6_live_8prompt.json)**
 
 <p align="center">
   <img src="docs/kisn_v9_tieq1_poster_ja.jpg" alt="KISNnoichigeki V9 純 TIEQ1 + TXDR-TIEQ1 + PM6_Sim 技術ポスター (日本語)" width="960" />
@@ -17,7 +17,9 @@
 
 NVIDIA DGX Spark（GB10, `128 GB` Unified Memory）**1 台**で **`DeepSeek-V4.1-Flash-1214`（552B MoE, 40 層 × 384 エキスパート）** を、**推論時 MXFP4 ゼロの純 `TIEQ1` スタック**（`Swap = 0 B`・全 CUDA カーネル `0 B` スピル）で動作させる外部依存ゼロの MIT オープンソース実装です。
 
-1. **RAM 常駐本体（`SynapseDirect-TIEQ1`, `97.03 GiB`, `1.531 bpw`）**：Walsh–Hadamard `FWHT-64` 空間上の 3-Tier DP（`L=10` トレリス ＋ `pi_e` ニューロン配分）により全 `15,360 / 15,360` エキスパートを 100% RAM 常駐（通常経路 `SSD I/O = 0.0 ms`）。
+1. **RAM 常駐本体（`SynapseDirect-TIEQ1` Block-LDLQ ＋ `EB64` Rank-64 Gate/Up INT4 固有残差バイパス — 既定）**：
+   - 本体 `TIEQ1`（`97.03 GiB`, `1.531 bpw`）は Walsh–Hadamard `FWHT-64` 空間上の 3-Tier DP（`L=10` トレリス ＋ `pi_e` ニューロン配分 ＋ Block-LDLQ）により `WikiText-2 Base_PPL = 2.9983` を達成。
+   - **Rank-64 Gate/Up INT4 固有残差バイパス（`EB64`, `+2.40 GiB`, `+0.038 bpp`, `convert_eb64_bypass` で自動生成）** が活性化上位 64 固有ベクトル $U_{64}$（`cuSOLVER`）へ Gate/Up 残差を射影し、`WikiText-2 Base_PPL` を **`2.9447`**（`-0.0536`・Original TIEQ v1 `5.6258` の約 2 倍優秀）へ引き下げ、`PM6_Sim` 発火率も削減（`30.9% → 28.1%`）。`sd_server` は `--pack-dir` 内の `eb64_u.bin`（または `SD_EIGEN_BYPASS_DIR`）を自動検出し、`--cache-gb` から `2.40 GiB` を自動控除するため `Swap = 0 B` を厳守します（TXDR 併用時の既定 `CACHE_GB=91.5` で 117 GiB GB10 UMA に約 `3.5 GiB` の OS 余裕を確保）。
 2. **ビット完全一致ロスレス差分（`TXDR-TIEQ1`, `184 GiB`, 271 GiB 比 `-32.2%`）**：純 TIEQ 差分による **重み誤差 `0 / 543.6B`** の厳密ロスレス復元（Gate-1 およびマルチトークン `ch = 1, 4, 6, 12` ビット完全一致を検証済み）。ローカル NVMe SSD 単体動作に加え、**デュアルパス（ローカル NVMe `3/8` ＋ 100GbE ゼロコピー `sendfile` `5/8`）＋ Pass-1 層間先読み** により 1 補正あたり **`922 ms → 461–494 ms`（約 1.9 倍高速化）** を達成。
 3. **確率閾値ゼロ・ユニタリ相似位相変調オートマトン（`PM6_Sim`, 追加 RAM `0 GiB`）**：
    - `FWHT-64` 空間で **ノルム完全保存の Givens 位相回転**（$R_{-\theta} \circ \mathrm{MoE}_{\text{sub}} \circ R_{+\theta}$、既定 `L30–L39`, $\theta = 0.45\text{ rad}$, **`--pm-sub-ff 1152`**＝重要度上位 `1/2` 縮退行列）を KV キャッシュ非破壊で実行。
@@ -140,10 +142,10 @@ Open WebUI での対話（`temperature > 0` およびマルチターン）時に
 - **メモリ要件の目安**：オフライン量子化・TXDR 検証ツール群（`convert_mxfp4_to_tieq1x3` / `convert_tieq1x3_ldlq` / `convert_txdr_tieq1` / `bench_txdr_tieq1_gate1`）は **1 GiB 未満の VRAM** で動作するため RTX 3090 等の単体 GPU でも実行可能です。552B 全層サービング（`sd_server`）には密層＋KV 用の GPU VRAM（約 22 GiB）と `--cache-gb` に応じたホスト RAM（DGX Spark GB10 の 128 GB UMA なら `97.03 GiB` 全エキスパート 100% 常駐）が必要です。
 
 ```bash
-# 方法 A: 1 コマンド導入（3.9 MiB ビルド済み ARM64 sm_121a・全10バイナリ・SHA256 検証付・重み非同梱）
+# 方法 A: 1 コマンド導入（ビルド済み ARM64 sm_121a・全13バイナリ・SHA256 検証付・重み非同梱）
 ./scripts/install_v9_tieq1_dgx_spark.sh
 
-# 方法 B: ソースから全 10 バイナリをクリーンビルド
+# 方法 B: ソースから全 13 バイナリをクリーンビルド
 git clone https://github.com/lynnlynnz3/ds41-tieq.git
 cd ds41-tieq
 make -j8 all                         # DGX Spark GB10 (sm_121a 既定)
@@ -152,7 +154,7 @@ make -j8 all                         # DGX Spark GB10 (sm_121a 既定)
 # make -j8 SM_ARCH=sm_90 all         # H100 / H200
 # make -j8 SM_ARCH=sm_120 all        # RTX 5090
 
-# 1) DGX Spark ローカル SSD 単体（外部サーバ不要・単機完結）
+# 1) DGX Spark ローカル SSD 単体（外部サーバ不要・単機完結・TIEQ1_DIR 内の EB64 を自動ロード）
 GGUF_DIR=/path/to/ds41_gguf \
 TIEQ1_DIR=/path/to/ds41_tieq1_153b_pack \
 TXDR_DIR=/path/to/ds41_txdr_tieq1_pack \
@@ -176,30 +178,25 @@ TXDR_SECONDARY=tcp://<対向IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 
 ## 元 DS41-552B MXFP4 GGUF からの一括エンコード (`encode_ds41_v9_tieq1.sh`)
 
-ハードコードパスを一切含まない全変換バイナリ（`gguf_to_ds41_exact_pack` / `bench_collect_tieq1_calib` / **原論文準拠 Original TIEQ v1 用 `convert_mxfp4_to_tieq_v1_e8`（オンザフライ `cuSOLVER` 固有値分解 $\Sigma_L = Q_L \Lambda_L Q_L^\top$ 内蔵）** / `convert_mxfp4_to_tieq1x3`・`convert_tieq1x3_ldlq` / `convert_txdr_tieq1`）をすべて同梱しています。必要な外部入力は公式 [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) の MXFP4 GGUF ディレクトリのみです：
+ハードコードパスを一切含まない全変換バイナリ（`gguf_to_ds41_exact_pack` / `bench_collect_tieq1_calib` / `convert_tieq1x3_ldlq`・`convert_mxfp4_to_tieq1x3` / **既定 Rank-64 Gate/Up INT4 固有残差バイパス用 `convert_eb64_bypass`（オンザフライ `cuSOLVER` 固有値分解内蔵）** / `convert_txdr_tieq1` / 任意オプション `convert_mxfp4_to_tieq_v1_e8`）をすべて同梱しています。必要な外部入力は公式 [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) の MXFP4 GGUF ディレクトリのみです：
 
 ```bash
-# 方法 1（原論文準拠 Original TIEQ v1: Q_L * blockdiag(H_64) + 厳密 DP {4b LM, 2b E_8, 1b Sign}）
+# 方法 1（既定 — V9 Block-LDLQ ＋ Rank-64 固有残差バイパス EB64 ＋ ビット完全復元 TXDR-TIEQ1）：
+# Base_PPL = 2.9447・TIEQ1_DIR 内に eb64_u.bin + eb64-{00..39}.bin も自動生成（40 層で約 3.5 分）：
+./scripts/encode_ds41_v9_tieq1.sh \
+  --gguf-dir  /path/to/ds41_1214_gguf \
+  --mxfp4-dir /path/to/staging_mxfp4_exact_pack \
+  --tieq1-dir /path/to/ds41_tieq1_153b_pack \
+  --txdr-dir  /path/to/ds41_txdr_tieq1_pack
+# オプション: --no-ldlq / --no-eb64 / --skip-mxfp4 / --skip-calib / --skip-tieq1（途中再開可）
+
+# 方法 2（任意オプション — 原論文準拠 Original TIEQ v1: Q_L * blockdiag(H_64) + 厳密 DP {4b LM, 2b E_8, 1b Sign}）：
 # Trellis ゼロ・LDLQ ゼロ・97.25 GiB (1.534 bpp 実効)・INT8 Q_L も cuSOLVER で自動生成：
 ./scripts/encode_ds41_v9_tieq1.sh \
   --orig-tieq-v1 \
   --gguf-dir  /path/to/ds41_1214_gguf \
   --mxfp4-dir /path/to/staging_mxfp4_exact_pack \
   --tieq1-dir /path/to/ds41_orig_tieq_v1_pack
-
-# Original TIEQ v1 起動（100% RAM 常駐・SSD I/O 0 B・TXDR_DIR 任意）：
-GGUF_DIR=/path/to/ds41_1214_gguf \
-TIEQ1_DIR=/path/to/ds41_orig_tieq_v1_pack \
-DSPARK_GGUF=/path/to/dspark-1214-exps-q2k.gguf \
-  ./scripts/run_ds41_v9_tieq1_local.sh
-
-# 方法 2（V9 SynapseDirect-TIEQ1x3 + ビット完全復元 TXDR-TIEQ1 + PM6_Sim）：
-./scripts/encode_ds41_v9_tieq1.sh \
-  --gguf-dir  /path/to/ds41_1214_gguf \
-  --mxfp4-dir /path/to/staging_mxfp4_exact_pack \
-  --tieq1-dir /path/to/ds41_tieq1_153b_pack \
-  --txdr-dir  /path/to/ds41_txdr_tieq1_pack
-# オプション: --ldlq (Block-LDLQ) / --skip-mxfp4 (途中再開)
 ```
 
 ### 原論文準拠 Original TIEQ v1 vs V9 Block-LDLQ 実機比較（`1× DGX Spark GB10`, `max_tokens=512`, `T=0.0`, `Swap = 0 B`）

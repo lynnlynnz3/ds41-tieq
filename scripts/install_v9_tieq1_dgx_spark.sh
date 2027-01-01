@@ -2,7 +2,7 @@
 # ==============================================================================
 # KISNnoichigeki V9 (Pure TIEQ1 + TXDR-TIEQ1 + PM6_Sim) Turnkey Installer
 # Target: 1x NVIDIA DGX Spark (GB10, ARM64 sm_121a)
-# Installs prebuilt MIT binaries + scripts from GitHub Release v1.0-tieq1 (lynnlynnz3/ds41-tieq).
+# Installs prebuilt MIT binaries + scripts from GitHub Release v1.0-tieq1.
 # No model weights are downloaded or redistributed.
 # ==============================================================================
 set -euo pipefail
