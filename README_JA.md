@@ -176,15 +176,90 @@ TXDR_SECONDARY=tcp://<対向IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 
 ---
 
-## 元 DS41-552B MXFP4 GGUF からの一括エンコード (`encode_ds41_v9_tieq1.sh`)
+## Step 0: 公式 `safetensors`（`deepseek-ai/DeepSeek-V4.1-Flash-1214`）から `MXFP4` GGUF への変換手順
+
+公式リポジトリ [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) は **Hugging Face `safetensors`（全 48 シャード・約 510 GB）** 形式で配布されており（Routed MoE Expert はネイティブ `MXFP4`、密層・Engram は `FP8`）、公式 GGUF は配布されていません。`encode_ds41_v9_tieq1.sh` を実行する前に、公式 `safetensors` から Routed MoE Expert を **ネイティブ `GGML_TYPE_MXFP4`（type ID `39`）のまま保持した `general.architecture = deepseek41` GGUF** を生成してください。
+
+### 前提条件・容量の目安
+- **`DeepseekV4ForCausalLM`（`deepseek41`）＋ `--dspark` ＋ `MXFP4_MOE`** に対応した [`llama.cpp`](https://github.com/ggml-org/llama.cpp)（`convert_hf_to_gguf.py`・`llama-quantize`・必要に応じ `llama-gguf-split`）。
+- **DGX Spark（128 GB UMA）でのディスク・RAM 目安**：
+  - 公式 `safetensors`：約 `510 GB`／変換直後 GGUF（Engram `Q8_0`）：約 `480 GB`／Engram `Q2_K` 化後 GGUF：約 `340 GB`／Stage 1 中間 `--mxfp4-dir`：`271 GiB`／最終 `TIEQ1+EB64`：`99.43 GiB`／最終 `TXDR-TIEQ1`：`183.05 GiB`。
+  - NVMe 空き容量を節約する場合は、Step 0.2・0.3 完了後に `510 GB` の `safetensors` を削除し、さらに Stage 4 が `Errs=0 PASS!` で完了したら中間 `--mxfp4-dir`（`271 GiB`）を削除できます。
+  - `convert_hf_to_gguf.py` は 552B モデル変換時に大きなホストメモリを消費します。128 GB UMA の DGX Spark 単体で変換する場合は十分な NVMe スワップを確保するか、大容量 RAM マシン／シャード逐次変換スクリプトをご利用ください。
+
+### 0.1 公式 `safetensors` のダウンロード
+```bash
+# 実機検証済みリビジョン: 1589ebaad349c28fa53ee02584ff0b48c1728522
+hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --local-dir /path/to/hf-ds41-1214
+```
+
+### 0.2 本体 `safetensors` → `MXFP4`-Experts GGUF 変換（`--outtype q8_0`）
+```bash
+mkdir -p /path/to/ds41_1214_gguf_raw /path/to/ds41_1214_gguf
+
+# FP8 密層を Q8_0 化・ルータ/圧縮器を BF16・Norm 類を F32 のまま出力しつつ、
+# blk.{0..39}.ffn_{gate,up,down}_exps.weight をネイティブ GGML_TYPE_MXFP4 (type 39) で無劣化再パック:
+python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
+  --outtype q8_0 \
+  --no-nextn \
+  --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
+
+# MXFP4 Expert・Q8_0 密層・BF16 ルータ/圧縮器をビット無改変コピーしたまま、
+# blk.{1,14}.engram_embd.weight のみ Q8_0 (~208 GB) -> Q2_K (~64.8 GB) へ量子化:
+/path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
+  --tensor-type "engram_embd\.weight=q2_K" \
+  --tensor-type "ffn_gate_inp\.weight=bf16" \
+  --tensor-type "attn_compressor_(kv|gate)\.weight=bf16" \
+  --tensor-type "indexer\.proj\.weight=bf16" \
+  /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf \
+  /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
+  MXFP4_MOE
+
+# 任意: 扱いやすいよう約 8 GB 単位に分割する場合（sd_server は単一・分割どちらにも対応）:
+# /path/to/llama.cpp/build/bin/llama-gguf-split --split --split-max-size 8G \
+#   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
+#   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0
+```
+*（`MXFP4_MOE` と `bf16` 指定の理由：`llama-quantize` は `cur_type == new_type` のテンソルを再量子化せずビットそのままコピーするため、`MXFP4` Expert と `Q8_0` 密層を一切劣化させずに保持できます。また `--tensor-type ...=bf16` により、`sd_server` が `BF16` として直接読む `ffn_gate_inp`・`attn_compressor_{kv,gate}`・`indexer.proj` が `Q8_0` 化されるのを防ぎます。密層 VRAM を約 `7.4 GiB` → 約 `5.0 GiB` に抑えたい場合は `--tensor-type "blk\.(?:[2-9]|[1-3][0-9])\.(?:attn_(?:q_b|output_[ab])|ffn_(?:gate|up|down)_shexp)\.weight=q4_K"` を追加することも可能です。）*
+
+### 0.3 任意：公式 `DSpark` 投機ドラフタのエクスポート＆ `Q2_K` 化（VRAM `4.85 GiB`）
+```bash
+# 1) 同じ safetensors から公式 3 層 DSpark ドラフタを抽出 (~7.5 GB Q8_0/BF16/F32):
+python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
+  --dspark \
+  --outtype q8_0 \
+  --outfile /path/to/dspark-1214-q8_0.gguf
+
+# 2) DSpark 内の Routed MoE Expert のみを Q2_K 化（VRAM 4.85 GiB に収容）:
+/path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
+  --tensor-type "blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight=q2_K" \
+  --tensor-type "markov_w[12]\.weight=bf16" \
+  /path/to/dspark-1214-q8_0.gguf \
+  /path/to/dspark-1214-exps-q2k.gguf \
+  Q8_0
+```
+*（`DSpark` は任意です。`run_ds41_v9_tieq1_*.sh` 実行時に `DSPARK_GGUF` を省略すると自動で `--no-dspark` 起動になります。）*
+
+### `ds41-tieq` が前提とするテンソル型仕様（ソースコード照合済み）
+
+| テンソル群 | 必須 GGML 型 | 読み込み元 |
+|---|---|---|
+| `blk.{0..39}.ffn_{gate,up,down}_exps.weight` | **`MXFP4`**（type `39`, 17 B / 32 要素） | `gguf_to_ds41_exact_pack` のみ *(※`Q4_K`/`Q8_0` へ再量子化済みのコミュニティ GGUF は非対応)* |
+| `token_embd.weight` | **`Q8_0`** | `sd_server` (`launch_embed_q8_0_to_hc`) |
+| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_wkv` | **`Q8_0`** または **`Q4_K`** *(密 GEMV は `Q6_K` も可)* | `sd_server` (`sd_dense_kernels.cu`) |
+| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.proj`, `blk.{1,14}.engram_{k,q}` | **`BF16`** | `sd_server` (`launch_bf16_gemv` / `sd_engram.cu`) |
+| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** | `sd_server` |
+| `blk.{1,14}.engram_embd.weight` | **`Q2_K`** *(既定テーブルモード)* | `bench_collect_tieq1_calib`・`sd_server` *(推論時のみ `SD_GPU_ENGRAM_MODE=off` で無効化可)* |
+| *(任意)* `DSpark`: `blk.{0..2}.ffn_*_exps.weight` | **`Q2_K`** *(密層 `Q8_0`, `markov_w{1,2}` `BF16`, ルータ/Norm/`conf_proj` `F32`)* | `sd_server --dspark` (`sd_dspark.cu`) |
+
+*（補足：独自ストリーミング変換等で `safetensors` から直接 `hot-{00..39}.bin`（`8,192 B/unit` MXFP4）を生成済みの場合は、下の `encode_ds41_v9_tieq1.sh` に `--skip-mxfp4 --mxfp4-dir /path/to/pack` を渡せば Stage 1 をスキップでき、`--gguf-dir` は密層＋Tokenizer＋`Q2_K` Engram スパインのみで動作します。）*
+
+---
+
+## Step 1–4: DS41-552B MXFP4 GGUF からの一括エンコード (`encode_ds41_v9_tieq1.sh`)
 
 ハードコードパスを一切含まない全変換バイナリ（`gguf_to_ds41_exact_pack` / `bench_collect_tieq1_calib` / `convert_tieq1x3_ldlq`・`convert_mxfp4_to_tieq1x3` / **既定 Rank-64 Gate/Up INT4 固有残差バイパス用 `convert_eb64_bypass`（オンザフライ `cuSOLVER` 固有値分解内蔵）** / `convert_txdr_tieq1` / 任意オプション `convert_mxfp4_to_tieq_v1_e8`）をすべて同梱しています。
-
-> **入力 GGUF の正確な仕様** *(補足：公式 [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) の配布形式は safetensors であり、公式 GGUF は配布されていません)*：
-> - `--gguf-dir` が仮定しているのは、公式 safetensors から **Routed MoE Expert をネイティブ `GGML_TYPE_MXFP4`（type ID `39`）のまま保持して変換した `llama.cpp` 互換 `general.architecture = deepseek41` GGUF v3**（単一ファイルまたは分割 `*-00001-of-00044.gguf`）です：
->   - `gguf_to_ds41_exact_pack` が読み込む MoE テンソル：`blk.{0..39}.ffn_{gate,up,down}_exps.weight`（**`GGML_TYPE_MXFP4 = 39` 必須**、17 B / 32 要素ブロック。`Q4_K` や `Q8_0` へ再量子化済みの MoE GGUF は非対応）。
->   - `sd_server` が読み込む密層・Attention・Tokenizer・Engram：`F32` / `BF16` / `Q8_0` / `Q4_K` / `Q2_K` のいずれも対応。
->   - 実機検証済み構成：`deepseek-ai/DeepSeek-V4.1-Flash-1214`（commit `1589ebaad349c28fa53ee02584ff0b48c1728522`）から変換した 44 分割 `MXFP4-experts` ＋ `Q8_0/Q4_K` 混合密層 GGUF。
 
 ```bash
 # 方法 1（既定 — V9 Block-LDLQ ＋ Rank-64 固有残差バイパス EB64 ＋ ビット完全復元 TXDR-TIEQ1）：

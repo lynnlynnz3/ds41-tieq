@@ -176,15 +176,90 @@ TXDR_SECONDARY=tcp://<PEER-IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 
 ---
 
-## Re-Encoding from Original DS41-552B MXFP4 GGUF (`encode_ds41_v9_tieq1.sh`)
+## Step 0: Converting Official `safetensors` (`deepseek-ai/DeepSeek-V4.1-Flash-1214`) to `MXFP4` GGUF
+
+The official upstream checkpoint [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) is distributed as **48 Hugging Face `safetensors` shards (~510 GB)** with native `MXFP4` routed MoE experts and `FP8` dense/Engram weights — not as prebuilt GGUF files. Before running `encode_ds41_v9_tieq1.sh`, convert the official `safetensors` to a `llama.cpp`-compatible **`general.architecture = deepseek41`** GGUF while keeping routed experts in **native `GGML_TYPE_MXFP4` (type ID `39`)**.
+
+### Prerequisites
+- A recent [`llama.cpp`](https://github.com/ggml-org/llama.cpp) checkout with **`DeepseekV4ForCausalLM` (`deepseek41`) + `--dspark` + `MXFP4_MOE`** support (`convert_hf_to_gguf.py`, `llama-quantize`, and optionally `llama-gguf-split`).
+- **Disk & RAM planning on 1× DGX Spark (`128 GB` UMA)**:
+  - Official `safetensors`: `~510 GB`; raw `Q8_0`-Engram GGUF: `~480 GB`; after Engram `Q2_K` quantization: `~340 GB`; Stage 1 temporary `--mxfp4-dir`: `271 GiB`; final `TIEQ1+EB64`: `99.43 GiB`; final `TXDR-TIEQ1`: `183.05 GiB`.
+  - If your NVMe space is tight, delete the `510 GB` `safetensors` folder right after Steps 0.2 & 0.3, and delete `--mxfp4-dir` (`271 GiB`) once Stage 4 finishes with `Errs=0 PASS!`.
+  - `convert_hf_to_gguf.py` needs large host memory / swap during conversion of a 552B checkpoint; on a single `128 GB` DGX Spark, enable sufficient NVMe swap (or run Step 0 on a higher-RAM host / shard-by-shard streaming script).
+
+### 0.1 Download Official `safetensors`
+```bash
+# Verified reference commit: 1589ebaad349c28fa53ee02584ff0b48c1728522
+hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --local-dir /path/to/hf-ds41-1214
+```
+
+### 0.2 Convert Backbone `safetensors` → `MXFP4`-Experts GGUF (`--outtype q8_0`)
+```bash
+mkdir -p /path/to/ds41_1214_gguf_raw /path/to/ds41_1214_gguf
+
+# Converts FP8 dense weights -> Q8_0, keeps BF16 routers/compressors & F32 norms,
+# and repacks blk.{0..39}.ffn_{gate,up,down}_exps.weight natively as GGML_TYPE_MXFP4 (type 39):
+python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
+  --outtype q8_0 \
+  --no-nextn \
+  --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
+
+# Quantize ONLY blk.{1,14}.engram_embd.weight from Q8_0 (~208 GB) -> Q2_K (~64.8 GB),
+# while copying MXFP4 routed experts, Q8_0 dense weights, and BF16 routers/compressors verbatim:
+/path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
+  --tensor-type "engram_embd\.weight=q2_K" \
+  --tensor-type "ffn_gate_inp\.weight=bf16" \
+  --tensor-type "attn_compressor_(kv|gate)\.weight=bf16" \
+  --tensor-type "indexer\.proj\.weight=bf16" \
+  /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf \
+  /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
+  MXFP4_MOE
+
+# Optional: split into ~8 GB shards if you prefer multi-file GGUF (sd_server accepts single or split):
+# /path/to/llama.cpp/build/bin/llama-gguf-split --split --split-max-size 8G \
+#   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
+#   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0
+```
+*(Why `MXFP4_MOE` + `bf16` guards? In `llama-quantize`, `cur_type == new_type` copies tensors verbatim with zero re-quantization, so `MXFP4` experts and `Q8_0` dense weights remain bit-exact, while the `--tensor-type ...=bf16` guards keep `ffn_gate_inp`, `attn_compressor_{kv,gate}`, and `indexer.proj` in `BF16` as required by `sd_server`. You may optionally shrink dense VRAM from `~7.4 GiB` to `~5.0 GiB` by adding `--tensor-type "blk\.(?:[2-9]|[1-3][0-9])\.(?:attn_(?:q_b|output_[ab])|ffn_(?:gate|up|down)_shexp)\.weight=q4_K"`.)*
+
+### 0.3 Optional: Export & Quantize Official `DSpark` Speculative Drafter (`4.85 GiB` VRAM)
+```bash
+# 1) Export official 3-layer DSpark drafter (~7.5 GB Q8_0/BF16/F32):
+python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
+  --dspark \
+  --outtype q8_0 \
+  --outfile /path/to/dspark-1214-q8_0.gguf
+
+# 2) Quantize ONLY DSpark routed MoE experts to Q2_K (~4.85 GiB total VRAM):
+/path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
+  --tensor-type "blk\.[0-9]+\.ffn_(gate|up|down)_exps\.weight=q2_K" \
+  --tensor-type "markov_w[12]\.weight=bf16" \
+  /path/to/dspark-1214-q8_0.gguf \
+  /path/to/dspark-1214-exps-q2k.gguf \
+  Q8_0
+```
+*(DSpark is optional: omitting `DSPARK_GGUF` in `run_ds41_v9_tieq1_*.sh` automatically passes `--no-dspark`.)*
+
+### Exact Tensor-Type Contract Checked by `ds41-tieq`
+
+| Tensor Group | Required GGML Type | Consumer |
+|---|---|---|
+| `blk.{0..39}.ffn_{gate,up,down}_exps.weight` | **`MXFP4`** (type `39`, 17 B / 32-elem) | `gguf_to_ds41_exact_pack` only *(do NOT use re-quantized `Q4_K`/`Q8_0` experts)* |
+| `token_embd.weight` | **`Q8_0`** | `sd_server` (`launch_embed_q8_0_to_hc`) |
+| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_wkv` | **`Q8_0`** or **`Q4_K`** *(or `Q6_K` on dense GEMV)* | `sd_server` (`sd_dense_kernels.cu`) |
+| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.proj`, `blk.{1,14}.engram_{k,q}` | **`BF16`** | `sd_server` (`launch_bf16_gemv` / `sd_engram.cu`) |
+| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** | `sd_server` |
+| `blk.{1,14}.engram_embd.weight` | **`Q2_K`** *(default table mode)* | `bench_collect_tieq1_calib` & `sd_server` *(or set `SD_GPU_ENGRAM_MODE=off` at serving time)* |
+| *(Optional)* `DSpark`: `blk.{0..2}.ffn_*_exps.weight` | **`Q2_K`** *(dense `Q8_0`, `markov_w{1,2}` `BF16`, router/norms/`conf_proj` `F32`)* | `sd_server --dspark` (`sd_dspark.cu`) |
+
+*(Tip: If you unpacked `hot-{00..39}.bin` (`8,192 B/unit` MXFP4) directly from `safetensors` via a custom streaming converter, pass `--skip-mxfp4 --mxfp4-dir /path/to/pack` to `encode_ds41_v9_tieq1.sh` below; `--gguf-dir` then only needs the dense + tokenizer + `Q2_K` Engram spine.)*
+
+---
+
+## Step 1–4: Re-Encoding from DS41-552B MXFP4 GGUF (`encode_ds41_v9_tieq1.sh`)
 
 All offline conversion stages are bundled with **zero hardcoded paths** (`gguf_to_ds41_exact_pack`, `bench_collect_tieq1_calib`, `convert_tieq1x3_ldlq` / `convert_mxfp4_to_tieq1x3`, **`convert_eb64_bypass`** for the default Rank-64 Gate/Up INT4 Eigen-Bypass via `cuSOLVER`, `convert_txdr_tieq1` with inline 0-error GPU verification, and optional `convert_mxfp4_to_tieq_v1_e8` for faithful Original TIEQ v1).
-
-> **Required GGUF Input Specification** *(clarification: upstream [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) is published as safetensors, not GGUF)*:
-> - `--gguf-dir` expects a `llama.cpp`-compatible **`general.architecture = deepseek41` GGUF v3** conversion (single file or split `*-00001-of-00044.gguf`) generated from the official safetensors while **preserving the routed MoE experts in native `GGML_TYPE_MXFP4` (type ID `39`)**:
->   - Routed MoE tensors read by `gguf_to_ds41_exact_pack`: `blk.{0..39}.ffn_{gate,up,down}_exps.weight` (**must be `GGML_TYPE_MXFP4`**, 17 B / 32-elem block — not re-quantized `Q4_K`/`Q8_0` experts).
->   - Dense / Attention / Tokenizer / Engram tensors read by `sd_server`: `F32` / `BF16` / `Q8_0` / `Q4_K` / `Q2_K` (all supported).
->   - Verified reference build: `deepseek-ai/DeepSeek-V4.1-Flash-1214` (commit `1589ebaad349c28fa53ee02584ff0b48c1728522`) converted to 44-split `MXFP4-experts` + `Q8_0/Q4_K` dense spine GGUF.
 
 ```bash
 # Option 1 (DEFAULT — V9 Block-LDLQ + Rank-64 Eigen-Bypass EB64 + Bit-Exact TXDR-TIEQ1):
