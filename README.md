@@ -142,12 +142,24 @@ The engine and all 4 quantization stages are portable across **ARM64 & x86_64 Li
 - **Memory note**: Offline quantization (`convert_mxfp4_to_tieq1x3`, `convert_tieq1x3_ldlq`, `convert_txdr_tieq1`, `bench_txdr_tieq1_gate1`) needs **< 1 GiB VRAM** per GPU (runs on any RTX 3090/4090/5090). Full 552B serving (`sd_server`) requires ~22 GiB GPU VRAM (dense + KV + scratch) plus host RAM matching `--cache-gb` (or 128 GB UMA on DGX Spark GB10 for 100% resident `97.03 GiB` TIEQ1).
 
 ```bash
-# Option A: 1-Command Prebuilt ARM64 sm_121a Install (all 13 binaries, SHA256 verified, no weights)
-./scripts/install_v9_tieq1_dgx_spark.sh
-
-# Option B: Build all 13 binaries cleanly from source
+# Option A (Easiest — All-in-One Script: Preflight -> Build -> Auto-Skip Existing Packs -> Handover -> Launch):
 git clone https://github.com/lynnlynnz3/ds41-tieq.git
 cd ds41-tieq
+# A1) When model packs are already on disk (preflight + build + safe handover + launch + smoke test):
+./scripts/setup_and_run_ds41_v9.sh \
+  --gguf-dir  /path/to/ds41_gguf \
+  --tieq1-dir /path/to/ds41_tieq1_153b_pack \
+  --txdr-dir  /path/to/ds41_txdr_tieq1_pack \
+  --dspark    /path/to/dspark-1214-exps-q2k.gguf \
+  --replace --daemon
+# A2) Full from-scratch pipeline (download safetensors -> GGUF -> TIEQ1+EB64+TXDR -> launch):
+# ./scripts/setup_and_run_ds41_v9.sh --work-dir /path/to/ds41_work --llama-cpp-dir /path/to/llama.cpp
+# Useful flags: --dry-run (preview plan), --build-only, --no-start, --prebuilt, --dual tcp://<PEER>:19895
+
+# Option B: 1-Command Prebuilt ARM64 sm_121a Binary Install (all 13 binaries, SHA256 verified, no weights)
+./scripts/install_v9_tieq1_dgx_spark.sh
+
+# Option C: Manual Step-by-Step Build & Run
 make -j8 all                         # DGX Spark GB10 (sm_121a, default)
 # make -j8 SM_ARCH=sm_86 all         # RTX 3090 / A100-class x86_64 (CUDA 12.8+, no liburing required)
 # make -j8 SM_ARCH=sm_89 all         # RTX 4090

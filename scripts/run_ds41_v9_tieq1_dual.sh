@@ -39,8 +39,19 @@ if [[ -n "${DSPARK_GGUF}" ]]; then
   DSPARK_ARGS=(--dspark "${DSPARK_GGUF}")
 fi
 
+SD_SERVER_BIN="${SD_SERVER_BIN:-}"
+if [[ -z "${SD_SERVER_BIN}" ]]; then
+  if [[ -x "${ROOT_DIR}/build/sd_server" ]]; then
+    SD_SERVER_BIN="${ROOT_DIR}/build/sd_server"
+  elif [[ -x "${ROOT_DIR}/bin/sd_server" ]]; then
+    SD_SERVER_BIN="${ROOT_DIR}/bin/sd_server"
+  else
+    SD_SERVER_BIN="${ROOT_DIR}/build/sd_server"
+  fi
+fi
+
 exec env SD_GPU_IO_URING=0 SD_TXDR_PREFIX="${SD_TXDR_PREFIX:-0}" SD_GPU_DELTA_SECONDARY="${TXDR_SECONDARY}" \
-  "${ROOT_DIR}/build/sd_server" \
+  "${SD_SERVER_BIN}" \
   --gguf-dir "${GGUF_DIR}" \
   --pack-dir "${TIEQ1_DIR}" \
   --delta-dir "${TXDR_DIR}" \

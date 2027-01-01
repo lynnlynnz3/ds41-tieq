@@ -51,11 +51,22 @@ if [[ -n "${TXDR_DIR}" ]]; then
   )
 fi
 
+SD_SERVER_BIN="${SD_SERVER_BIN:-}"
+if [[ -z "${SD_SERVER_BIN}" ]]; then
+  if [[ -x "${ROOT_DIR}/build/sd_server" ]]; then
+    SD_SERVER_BIN="${ROOT_DIR}/build/sd_server"
+  elif [[ -x "${ROOT_DIR}/bin/sd_server" ]]; then
+    SD_SERVER_BIN="${ROOT_DIR}/bin/sd_server"
+  else
+    SD_SERVER_BIN="${ROOT_DIR}/build/sd_server"
+  fi
+fi
+
 exec env SD_GPU_IO_URING=0 SD_TXDR_PREFIX="${SD_TXDR_PREFIX:-0}" \
-  "${ROOT_DIR}/build/sd_server" \
+  "${SD_SERVER_BIN}" \
   --gguf-dir "${GGUF_DIR}" \
   --pack-dir "${TIEQ1_DIR}" \
-  "${CORR_ARGS[@]}" \
+  ${CORR_ARGS[@]+"${CORR_ARGS[@]}"} \
   "${DSPARK_ARGS[@]}" \
   --cache-gb "${CACHE_GB}" \
   --port "${PORT}" \
