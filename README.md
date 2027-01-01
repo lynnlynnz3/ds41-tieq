@@ -178,7 +178,13 @@ TXDR_SECONDARY=tcp://<PEER-IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 
 ## Re-Encoding from Original DS41-552B MXFP4 GGUF (`encode_ds41_v9_tieq1.sh`)
 
-All offline conversion stages are bundled with **zero hardcoded paths** (`gguf_to_ds41_exact_pack`, `bench_collect_tieq1_calib`, `convert_tieq1x3_ldlq` / `convert_mxfp4_to_tieq1x3`, **`convert_eb64_bypass`** for the default Rank-64 Gate/Up INT4 Eigen-Bypass via `cuSOLVER`, `convert_txdr_tieq1` with inline 0-error GPU verification, and optional `convert_mxfp4_to_tieq_v1_e8` for faithful Original TIEQ v1). The only external input required is a directory of `DeepSeek-V4.1-Flash-1214` MXFP4 GGUF shards ([`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214)):
+All offline conversion stages are bundled with **zero hardcoded paths** (`gguf_to_ds41_exact_pack`, `bench_collect_tieq1_calib`, `convert_tieq1x3_ldlq` / `convert_mxfp4_to_tieq1x3`, **`convert_eb64_bypass`** for the default Rank-64 Gate/Up INT4 Eigen-Bypass via `cuSOLVER`, `convert_txdr_tieq1` with inline 0-error GPU verification, and optional `convert_mxfp4_to_tieq_v1_e8` for faithful Original TIEQ v1).
+
+> **Required GGUF Input Specification** *(clarification: upstream [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) is published as safetensors, not GGUF)*:
+> - `--gguf-dir` expects a `llama.cpp`-compatible **`general.architecture = deepseek41` GGUF v3** conversion (single file or split `*-00001-of-00044.gguf`) generated from the official safetensors while **preserving the routed MoE experts in native `GGML_TYPE_MXFP4` (type ID `39`)**:
+>   - Routed MoE tensors read by `gguf_to_ds41_exact_pack`: `blk.{0..39}.ffn_{gate,up,down}_exps.weight` (**must be `GGML_TYPE_MXFP4`**, 17 B / 32-elem block — not re-quantized `Q4_K`/`Q8_0` experts).
+>   - Dense / Attention / Tokenizer / Engram tensors read by `sd_server`: `F32` / `BF16` / `Q8_0` / `Q4_K` / `Q2_K` (all supported).
+>   - Verified reference build: `deepseek-ai/DeepSeek-V4.1-Flash-1214` (commit `1589ebaad349c28fa53ee02584ff0b48c1728522`) converted to 44-split `MXFP4-experts` + `Q8_0/Q4_K` dense spine GGUF.
 
 ```bash
 # Option 1 (DEFAULT — V9 Block-LDLQ + Rank-64 Eigen-Bypass EB64 + Bit-Exact TXDR-TIEQ1):

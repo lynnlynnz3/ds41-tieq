@@ -178,7 +178,13 @@ TXDR_SECONDARY=tcp://<対向IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 
 ## 元 DS41-552B MXFP4 GGUF からの一括エンコード (`encode_ds41_v9_tieq1.sh`)
 
-ハードコードパスを一切含まない全変換バイナリ（`gguf_to_ds41_exact_pack` / `bench_collect_tieq1_calib` / `convert_tieq1x3_ldlq`・`convert_mxfp4_to_tieq1x3` / **既定 Rank-64 Gate/Up INT4 固有残差バイパス用 `convert_eb64_bypass`（オンザフライ `cuSOLVER` 固有値分解内蔵）** / `convert_txdr_tieq1` / 任意オプション `convert_mxfp4_to_tieq_v1_e8`）をすべて同梱しています。必要な外部入力は公式 [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) の MXFP4 GGUF ディレクトリのみです：
+ハードコードパスを一切含まない全変換バイナリ（`gguf_to_ds41_exact_pack` / `bench_collect_tieq1_calib` / `convert_tieq1x3_ldlq`・`convert_mxfp4_to_tieq1x3` / **既定 Rank-64 Gate/Up INT4 固有残差バイパス用 `convert_eb64_bypass`（オンザフライ `cuSOLVER` 固有値分解内蔵）** / `convert_txdr_tieq1` / 任意オプション `convert_mxfp4_to_tieq_v1_e8`）をすべて同梱しています。
+
+> **入力 GGUF の正確な仕様** *(補足：公式 [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) の配布形式は safetensors であり、公式 GGUF は配布されていません)*：
+> - `--gguf-dir` が仮定しているのは、公式 safetensors から **Routed MoE Expert をネイティブ `GGML_TYPE_MXFP4`（type ID `39`）のまま保持して変換した `llama.cpp` 互換 `general.architecture = deepseek41` GGUF v3**（単一ファイルまたは分割 `*-00001-of-00044.gguf`）です：
+>   - `gguf_to_ds41_exact_pack` が読み込む MoE テンソル：`blk.{0..39}.ffn_{gate,up,down}_exps.weight`（**`GGML_TYPE_MXFP4 = 39` 必須**、17 B / 32 要素ブロック。`Q4_K` や `Q8_0` へ再量子化済みの MoE GGUF は非対応）。
+>   - `sd_server` が読み込む密層・Attention・Tokenizer・Engram：`F32` / `BF16` / `Q8_0` / `Q4_K` / `Q2_K` のいずれも対応。
+>   - 実機検証済み構成：`deepseek-ai/DeepSeek-V4.1-Flash-1214`（commit `1589ebaad349c28fa53ee02584ff0b48c1728522`）から変換した 44 分割 `MXFP4-experts` ＋ `Q8_0/Q4_K` 混合密層 GGUF。
 
 ```bash
 # 方法 1（既定 — V9 Block-LDLQ ＋ Rank-64 固有残差バイパス EB64 ＋ ビット完全復元 TXDR-TIEQ1）：
