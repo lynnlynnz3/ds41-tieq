@@ -156,22 +156,26 @@ cd ds41-tieq
 # ./scripts/setup_and_run_ds41_v9.sh --work-dir /path/to/ds41_work --llama-cpp-dir /path/to/llama.cpp
 # Useful flags: --dry-run (preview plan), --build-only, --no-start, --prebuilt, --dual tcp://<PEER>:19895
 
-# Option B: 1-Command Prebuilt ARM64 sm_121a Binary Install (all 13 binaries, SHA256 verified, no weights)
-./scripts/install_v9_tieq1_dgx_spark.sh
-
-# Option C: Manual Step-by-Step Build & Run
+# Option B: Manual Step-by-Step Build & Run (RECOMMENDED — compiles all 13 latest binaries in ~50 s)
 make -j8 all                         # DGX Spark GB10 (sm_121a, default)
 # make -j8 SM_ARCH=sm_86 all         # RTX 3090 / A100-class x86_64 (CUDA 12.8+, no liburing required)
 # make -j8 SM_ARCH=sm_89 all         # RTX 4090
 # make -j8 SM_ARCH=sm_90 all         # H100 / H200
 # make -j8 SM_ARCH=sm_120 all        # RTX 5090
 
-# 1) Standalone GB10 Local SSD (Zero peer / 0 W external node; auto-loads EB64 from TIEQ1_DIR)
+# (Optional) Prebuilt ARM64 sm_121a release snapshot (source build above is recommended for latest fixes):
+# ./scripts/install_v9_tieq1_dgx_spark.sh
+
+# 1) Standalone GB10 Local SSD (binds 0.0.0.0:$PORT automatically; no --host flag needed):
 GGUF_DIR=/path/to/ds41_gguf \
 TIEQ1_DIR=/path/to/ds41_tieq1_153b_pack \
 TXDR_DIR=/path/to/ds41_txdr_tieq1_pack \
 DSPARK_GGUF=/path/to/dspark-1214-exps-q2k.gguf \
+PORT=18445 \
 ./scripts/run_ds41_v9_tieq1_local.sh
+
+# 1b) Original TIEQ v1 standalone (100% RAM-resident 15,360/15,360 experts, omit TXDR_DIR):
+# GGUF_DIR=/path/to/ds41_gguf TIEQ1_DIR=/path/to/ds41_orig_tieq_v1_pack CACHE_GB=97.5 PORT=8080 ./scripts/run_ds41_v9_tieq1_local.sh
 
 # 2) Optional Dual-Path (Local NVMe 3/8 + 100GbE sendfile 5/8, 1.9x faster TXDR):
 # On peer node hosting a mirror of TXDR_DIR:
@@ -182,9 +186,13 @@ TXDR_SECONDARY=tcp://<PEER-IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 # 3) High-coverage Conjugate Phase Pair (+/-0.45 rad, 72.2% precision):
 ./scripts/run_ds41_v9_tieq1_dual.sh --pm-angle 0.45 --pm-conj
 
-# 4) Smoke test & Swap=0 verification:
+# 4) Smoke test & Swap=0 verification (~3–7 s once LISTENING appears; pass your PORT):
 ./scripts/test_smoke.sh 18445
 ```
+
+### Scripts Overview
+- **Standard workflow**: `setup_and_run_ds41_v9.sh` (all-in-one), `encode_ds41_v9_tieq1.sh` (offline encoder), `run_ds41_v9_tieq1_local.sh` (standalone launcher, listens on `0.0.0.0:$PORT`), `test_smoke.sh` (health + math + Swap check).
+- **Advanced / research**: `run_ds41_v9_tieq1_dual.sh` (100GbE Dual-Path TXDR), `run_ds41_v9_tieq1_full_cw.sh` (experimental Crossword verification), `install_v9_tieq1_dgx_spark.sh` (prebuilt ARM64 snapshot installer).
 
 ---
 
@@ -193,7 +201,7 @@ TXDR_SECONDARY=tcp://<PEER-IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 The official upstream checkpoint [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) is distributed as **48 Hugging Face `safetensors` shards (~510 GB)** with native `MXFP4` routed MoE experts and `FP8` dense/Engram weights — not as prebuilt GGUF files. Before running `encode_ds41_v9_tieq1.sh`, convert the official `safetensors` to a `llama.cpp`-compatible **`general.architecture = deepseek41`** GGUF while keeping routed experts in **native `GGML_TYPE_MXFP4` (type ID `39`)**.
 
 ### Prerequisites
-- A recent [`llama.cpp`](https://github.com/ggml-org/llama.cpp) checkout with **`DeepseekV4ForCausalLM` (`deepseek41`) + `--dspark` + `MXFP4_MOE`** support (`convert_hf_to_gguf.py`, `llama-quantize`, and optionally `llama-gguf-split`).
+- A recent [`llama.cpp`](https://github.com/ggml-org/llama.cpp) checkout with **`DeepseekV41ForCausalLM` (`deepseek41`) + `--dspark` + `MXFP4_MOE`** support (`convert_hf_to_gguf.py`, `llama-quantize`, and optionally `llama-gguf-split`).
 - **Disk & RAM planning on 1× DGX Spark (`128 GB` UMA)**:
   - Official `safetensors`: `~510 GB`; raw `Q8_0`-Engram GGUF: `~480 GB`; after Engram `Q2_K` quantization: `~340 GB`; Stage 1 temporary `--mxfp4-dir`: `271 GiB`; final `TIEQ1+EB64`: `99.43 GiB`; final `TXDR-TIEQ1`: `183.05 GiB`.
   - If your NVMe space is tight, delete the `510 GB` `safetensors` folder right after Steps 0.2 & 0.3, and delete `--mxfp4-dir` (`271 GiB`) once Stage 4 finishes with `Errs=0 PASS!`.
@@ -262,10 +270,10 @@ python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
 |---|---|---|
 | `blk.{0..39}.ffn_{gate,up,down}_exps.weight` | **`MXFP4`** (type `39`, 17 B / 32-elem) | `gguf_to_ds41_exact_pack` only *(do NOT use re-quantized `Q4_K`/`Q8_0` experts)* |
 | `token_embd.weight` | **`Q8_0`** | `sd_server` (`launch_embed_q8_0_to_hc`) |
-| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_wkv` | **`Q8_0`** or **`Q4_K`** *(or `Q6_K` on dense GEMV)* | `sd_server` (`sd_dense_kernels.cu`) |
-| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.proj`, `blk.{1,14}.engram_{k,q}` | **`BF16`** | `sd_server` (`launch_bf16_gemv` / `sd_engram.cu`) |
-| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** | `sd_server` |
-| `blk.{1,14}.engram_embd.weight` | **`Q2_K`** *(default table mode)* | `bench_collect_tieq1_calib` & `sd_server` *(or set `SD_GPU_ENGRAM_MODE=off` at serving time)* |
+| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_{wkv,kv}` | **`Q8_0`** or **`Q4_K`** *(or `Q6_K` on dense GEMV)* | `sd_server` (`sd_dense_kernels.cu`) |
+| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.{attn_k,proj}`, `blk.{1,14}.engram_{k,q,gate}` | **`BF16`** *(auto-cast from `F32`/`Q8_0` on load; `engram_gate` supports `F32`/`BF16`)* | `sd_server` (`sd_gguf.cpp` / `sd_engram.cu`) |
+| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** *(auto-dequantized from `Q8_0`/`BF16`/`F16` on load)* | `sd_server` (`sd_gguf.cpp`) |
+| `per_layer_token_embd.weight` *(r853+)* or `blk.{1,14}.engram_embd.weight` *(r843)* | **`Q2_K`** *(also decodes `Q8_0`/`BF16`/`F16`/`F32` on-demand from SSD; never loaded into GPU VRAM)* | `bench_collect_tieq1_calib` & `sd_server` *(or set `SD_GPU_ENGRAM_MODE=off`)* |
 | *(Optional)* `DSpark`: `blk.{0..2}.ffn_*_exps.weight` | **`Q2_K`** *(dense `Q8_0`, `markov_w{1,2}` `BF16`, router/norms/`conf_proj` `F32`)* | `sd_server --dspark` (`sd_dspark.cu`) |
 
 *(Tip: If you unpacked `hot-{00..39}.bin` (`8,192 B/unit` MXFP4) directly from `safetensors` via a custom streaming converter, pass `--skip-mxfp4 --mxfp4-dir /path/to/pack` to `encode_ds41_v9_tieq1.sh` below; `--gguf-dir` then only needs the dense + tokenizer + `Q2_K` Engram spine.)*

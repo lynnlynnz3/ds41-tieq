@@ -312,49 +312,87 @@ bool compute_top64_eigenvectors_from_calib(
         for (int k = 0; k < kH; ++k) dst[k] = __half2float(__ushort_as_half(src[k]));
     }
 
-    float *d_X = nullptr, *d_cov = nullptr, *d_W = nullptr;
+    float *d_X = nullptr, *d_cov_f32 = nullptr;
+    double *d_cov = nullptr, *d_W = nullptr;
     int* d_info = nullptr;
-    if (cudaMalloc(&d_X,   h_x.size() * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&d_cov, static_cast<size_t>(kH) * kH * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&d_W,   static_cast<size_t>(kH) * sizeof(float)) != cudaSuccess ||
-        cudaMalloc(&d_info, sizeof(int)) != cudaSuccess) {
+    if (cudaMalloc(&d_X,       h_x.size() * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&d_cov_f32, static_cast<size_t>(kH) * kH * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&d_cov,     static_cast<size_t>(kH) * kH * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&d_W,       static_cast<size_t>(kH) * sizeof(double)) != cudaSuccess ||
+        cudaMalloc(&d_info,    sizeof(int)) != cudaSuccess) {
+        if (d_X) cudaFree(d_X);
+        if (d_cov_f32) cudaFree(d_cov_f32);
+        if (d_cov) cudaFree(d_cov);
+        if (d_W) cudaFree(d_W);
+        if (d_info) cudaFree(d_info);
         return false;
     }
     cudaMemcpy(d_X, h_x.data(), h_x.size() * sizeof(float), cudaMemcpyHostToDevice);
     const float alpha = 1.0f / static_cast<float>(std::max(1, n_keep)), beta = 0.0f;
     // Row-major X [n_keep, H] is col-major X^T [H, n_keep], so N * T gives X^T X [H, H].
-    cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, kH, kH, n_keep, &alpha, d_X, kH, d_X, kH, &beta, d_cov, kH);
+    cublasSgemm(cublas, CUBLAS_OP_N, CUBLAS_OP_T, kH, kH, n_keep, &alpha, d_X, kH, d_X, kH, &beta, d_cov_f32, kH);
     cudaFree(d_X);
 
-    std::vector<float> h_cov(static_cast<size_t>(kH) * kH);
-    cudaMemcpy(h_cov.data(), d_cov, h_cov.size() * sizeof(float), cudaMemcpyDeviceToHost);
-    for (int i = 0; i < kH; ++i) h_cov[static_cast<size_t>(i) * kH + i] += 1e-6f;
-    cudaMemcpy(d_cov, h_cov.data(), h_cov.size() * sizeof(float), cudaMemcpyHostToDevice);
+    std::vector<float> h_cov_f32(static_cast<size_t>(kH) * kH);
+    cudaMemcpy(h_cov_f32.data(), d_cov_f32, h_cov_f32.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    cudaFree(d_cov_f32);
+
+    size_t n_bad = 0;
+    double trace = 0.0;
+    std::vector<double> h_cov(static_cast<size_t>(kH) * kH, 0.0);
+    for (int i = 0; i < kH; ++i) {
+        for (int j = i; j < kH; ++j) {
+            const float a = h_cov_f32[static_cast<size_t>(i) * kH + j];
+            const float b = h_cov_f32[static_cast<size_t>(j) * kH + i];
+            if (!std::isfinite(a) || !std::isfinite(b)) {
+                ++n_bad;
+            } else {
+                const double sym = 0.5 * (static_cast<double>(a) + static_cast<double>(b));
+                h_cov[static_cast<size_t>(i) * kH + j] = sym;
+                h_cov[static_cast<size_t>(j) * kH + i] = sym;
+            }
+        }
+        trace += h_cov[static_cast<size_t>(i) * kH + i];
+    }
+    if (n_bad > 0 || !std::isfinite(trace) || trace <= 0.0) {
+        std::fprintf(stderr,
+                     "[EB64] ERROR: calibration covariance contains %zu non-finite entries (trace=%.3e). "
+                     "Delete stale calib40.bin and re-run Stage 2 after rebuilding!\n",
+                     n_bad, trace);
+        cudaFree(d_info); cudaFree(d_W); cudaFree(d_cov);
+        return false;
+    }
+    const double jitter = std::max(1e-6, 1e-6 * (trace / static_cast<double>(kH)));
+    for (int i = 0; i < kH; ++i) h_cov[static_cast<size_t>(i) * kH + i] += jitter;
+    cudaMemcpy(d_cov, h_cov.data(), h_cov.size() * sizeof(double), cudaMemcpyHostToDevice);
 
     cusolverDnHandle_t solver = nullptr;
     cusolverDnCreate(&solver);
     int lwork = 0;
-    cusolverDnSsyevd_bufferSize(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, kH, d_cov, kH, d_W, &lwork);
-    float* d_work = nullptr;
-    cudaMalloc(&d_work, static_cast<size_t>(std::max(1, lwork)) * sizeof(float));
-    cusolverDnSsyevd(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, kH, d_cov, kH, d_W, d_work, lwork, d_info);
+    cusolverDnDsyevd_bufferSize(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, kH, d_cov, kH, d_W, &lwork);
+    double* d_work = nullptr;
+    cudaMalloc(&d_work, static_cast<size_t>(std::max(1, lwork)) * sizeof(double));
+    cusolverDnDsyevd(solver, CUSOLVER_EIG_MODE_VECTOR, CUBLAS_FILL_MODE_UPPER, kH, d_cov, kH, d_W, d_work, lwork, d_info);
     int h_info = 0;
     cudaMemcpy(&h_info, d_info, sizeof(int), cudaMemcpyDeviceToHost);
-    std::vector<float> h_V_col(static_cast<size_t>(kH) * kH);
-    cudaMemcpy(h_V_col.data(), d_cov, h_V_col.size() * sizeof(float), cudaMemcpyDeviceToHost);
+    std::vector<double> h_V_col(static_cast<size_t>(kH) * kH);
+    cudaMemcpy(h_V_col.data(), d_cov, h_V_col.size() * sizeof(double), cudaMemcpyDeviceToHost);
 
     cudaFree(d_work); cusolverDnDestroy(solver);
     cudaFree(d_info); cudaFree(d_W); cudaFree(d_cov);
-    if (h_info != 0) return false;
+    if (h_info != 0) {
+        std::fprintf(stderr, "[EB64] ERROR: cusolverDnDsyevd failed info=%d\n", h_info);
+        return false;
+    }
 
     h_u16.resize(static_cast<size_t>(kRank) * kH);
     for (int r = 0; r < kRank; ++r) {
-        const float* v = &h_V_col[static_cast<size_t>(kH - 1 - r) * kH];
-        int mk = 0; float ma = -1.0f;
+        const double* v = &h_V_col[static_cast<size_t>(kH - 1 - r) * kH];
+        int mk = 0; double ma = -1.0;
         for (int k = 0; k < kH; ++k) { if (std::fabs(v[k]) > ma) { ma = std::fabs(v[k]); mk = k; } }
-        const float sgn = (v[mk] < 0.0f) ? -1.0f : 1.0f;
+        const double sgn = (v[mk] < 0.0) ? -1.0 : 1.0;
         uint16_t* dst = &h_u16[static_cast<size_t>(r) * kH];
-        for (int k = 0; k < kH; ++k) dst[k] = __half_as_ushort(__float2half(v[k] * sgn));
+        for (int k = 0; k < kH; ++k) dst[k] = __half_as_ushort(__float2half(static_cast<float>(v[k] * sgn)));
     }
     return true;
 }

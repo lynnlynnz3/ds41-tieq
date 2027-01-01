@@ -156,22 +156,26 @@ cd ds41-tieq
 # ./scripts/setup_and_run_ds41_v9.sh --work-dir /path/to/ds41_work --llama-cpp-dir /path/to/llama.cpp
 # 便利オプション: --dry-run（実行計画のみ確認）, --build-only, --no-start, --prebuilt, --dual tcp://<対向IP>:19895
 
-# 方法 B: ビルド済み ARM64 sm_121a バイナリのみ 1 コマンド導入（全 13 バイナリ・SHA256 検証付・重み非同梱）
-./scripts/install_v9_tieq1_dgx_spark.sh
-
-# 方法 C: 手動で 1 ステップずつビルド＆起動
+# 方法 B: 手動で 1 ステップずつビルド＆起動（推奨：全 13 最新バイナリを約 50 秒でビルド）
 make -j8 all                         # DGX Spark GB10 (sm_121a 既定)
 # make -j8 SM_ARCH=sm_86 all         # RTX 3090 / x86_64 (CUDA 12.8+, liburing 不要)
 # make -j8 SM_ARCH=sm_89 all         # RTX 4090
 # make -j8 SM_ARCH=sm_90 all         # H100 / H200
 # make -j8 SM_ARCH=sm_120 all        # RTX 5090
 
-# 1) DGX Spark ローカル SSD 単体（外部サーバ不要・単機完結・TIEQ1_DIR 内の EB64 を自動ロード）
+# （任意）ARM64 sm_121a リリース版バイナリ導入（最新修正を使うには上の make ビルド推奨）:
+# ./scripts/install_v9_tieq1_dgx_spark.sh
+
+# 1) DGX Spark ローカル SSD 単体（自動で 0.0.0.0:$PORT にバインド・--host 指定不要）
 GGUF_DIR=/path/to/ds41_gguf \
 TIEQ1_DIR=/path/to/ds41_tieq1_153b_pack \
 TXDR_DIR=/path/to/ds41_txdr_tieq1_pack \
 DSPARK_GGUF=/path/to/dspark-1214-exps-q2k.gguf \
+PORT=18445 \
 ./scripts/run_ds41_v9_tieq1_local.sh
+
+# 1b) Original TIEQ v1 単体（100% RAM 常駐 15,360/15,360 experts・TXDR_DIR 省略）:
+# GGUF_DIR=/path/to/ds41_gguf TIEQ1_DIR=/path/to/ds41_orig_tieq_v1_pack CACHE_GB=97.5 PORT=8080 ./scripts/run_ds41_v9_tieq1_local.sh
 
 # 2) デュアルパス加速（ローカル NVMe 3/8 ＋ 100GbE ゼロコピー sendfile 5/8、TXDR 1.9 倍高速化）
 # 対向ノード側:
@@ -182,9 +186,13 @@ TXDR_SECONDARY=tcp://<対向IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 # 3) 高検出・共役位相ペアモード (+/-0.45 rad, 適合率 72.2%):
 ./scripts/run_ds41_v9_tieq1_dual.sh --pm-angle 0.45 --pm-conj
 
-# 4) 疎通・Swap=0 確認:
+# 4) 疎通・Swap=0 確認（LISTENING 表示後に実行、通常 3〜7 秒で応答）:
 ./scripts/test_smoke.sh 18445
 ```
+
+### スクリプト一覧と役割
+- **通常利用**: `setup_and_run_ds41_v9.sh`（一括構築・起動）、`encode_ds41_v9_tieq1.sh`（オフライン変換）、`run_ds41_v9_tieq1_local.sh`（単機起動・`0.0.0.0:$PORT` 自動バインド）、`test_smoke.sh`（疎通＋算術＋Swap 確認）
+- **上級・検証用**: `run_ds41_v9_tieq1_dual.sh`（100GbE Dual-Path TXDR）、`run_ds41_v9_tieq1_full_cw.sh`（Crossword 実験用）、`install_v9_tieq1_dgx_spark.sh`（プリビルドスナップショット導入）
 
 ---
 
@@ -193,7 +201,7 @@ TXDR_SECONDARY=tcp://<対向IP>:19895 ./scripts/run_ds41_v9_tieq1_dual.sh
 公式リポジトリ [`deepseek-ai/DeepSeek-V4.1-Flash-1214`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) は **Hugging Face `safetensors`（全 48 シャード・約 510 GB）** 形式で配布されており（Routed MoE Expert はネイティブ `MXFP4`、密層・Engram は `FP8`）、公式 GGUF は配布されていません。`encode_ds41_v9_tieq1.sh` を実行する前に、公式 `safetensors` から Routed MoE Expert を **ネイティブ `GGML_TYPE_MXFP4`（type ID `39`）のまま保持した `general.architecture = deepseek41` GGUF** を生成してください。
 
 ### 前提条件・容量の目安
-- **`DeepseekV4ForCausalLM`（`deepseek41`）＋ `--dspark` ＋ `MXFP4_MOE`** に対応した [`llama.cpp`](https://github.com/ggml-org/llama.cpp)（`convert_hf_to_gguf.py`・`llama-quantize`・必要に応じ `llama-gguf-split`）。
+- **`DeepseekV41ForCausalLM`（`deepseek41`）＋ `--dspark` ＋ `MXFP4_MOE`** に対応した [`llama.cpp`](https://github.com/ggml-org/llama.cpp)（`convert_hf_to_gguf.py`・`llama-quantize`・必要に応じ `llama-gguf-split`）。
 - **DGX Spark（128 GB UMA）でのディスク・RAM 目安**：
   - 公式 `safetensors`：約 `510 GB`／変換直後 GGUF（Engram `Q8_0`）：約 `480 GB`／Engram `Q2_K` 化後 GGUF：約 `340 GB`／Stage 1 中間 `--mxfp4-dir`：`271 GiB`／最終 `TIEQ1+EB64`：`99.43 GiB`／最終 `TXDR-TIEQ1`：`183.05 GiB`。
   - NVMe 空き容量を節約する場合は、Step 0.2・0.3 完了後に `510 GB` の `safetensors` を削除し、さらに Stage 4 が `Errs=0 PASS!` で完了したら中間 `--mxfp4-dir`（`271 GiB`）を削除できます。
@@ -261,10 +269,10 @@ python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
 |---|---|---|
 | `blk.{0..39}.ffn_{gate,up,down}_exps.weight` | **`MXFP4`**（type `39`, 17 B / 32 要素） | `gguf_to_ds41_exact_pack` のみ *(※`Q4_K`/`Q8_0` へ再量子化済みのコミュニティ GGUF は非対応)* |
 | `token_embd.weight` | **`Q8_0`** | `sd_server` (`launch_embed_q8_0_to_hc`) |
-| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_wkv` | **`Q8_0`** または **`Q4_K`** *(密 GEMV は `Q6_K` も可)* | `sd_server` (`sd_dense_kernels.cu`) |
-| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.proj`, `blk.{1,14}.engram_{k,q}` | **`BF16`** | `sd_server` (`launch_bf16_gemv` / `sd_engram.cu`) |
-| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** | `sd_server` |
-| `blk.{1,14}.engram_embd.weight` | **`Q2_K`** *(既定テーブルモード)* | `bench_collect_tieq1_calib`・`sd_server` *(推論時のみ `SD_GPU_ENGRAM_MODE=off` で無効化可)* |
+| `output.weight`, `blk.*.attn_*`, `blk.*.ffn_*_shexp`, `blk.*.indexer.attn_q_b`, `blk.{1,14}.engram_{wkv,kv}` | **`Q8_0`** または **`Q4_K`** *(密 GEMV は `Q6_K` も可)* | `sd_server` (`sd_dense_kernels.cu`) |
+| `blk.*.ffn_gate_inp`, `blk.*.attn_compressor_{kv,gate}`, `blk.*.indexer.{attn_k,proj}`, `blk.{1,14}.engram_{k,q,gate}` | **`BF16`** *(`F32`/`Q8_0` でもロード時自動変換・`engram_gate` は `F32`/`BF16` 両対応)* | `sd_server` (`sd_gguf.cpp` / `sd_engram.cu`) |
+| `*_norm.weight`, `attn_sinks`, `exp_probs_b`, `hc_*` | **`F32`** *(`Q8_0`/`BF16`/`F16` でもロード時自動 `F32` 展開)* | `sd_server` (`sd_gguf.cpp`) |
+| `per_layer_token_embd.weight` *(r853+)* または `blk.{1,14}.engram_embd.weight` *(r843)* | **`Q2_K`** *(`Q8_0`/`BF16`/`F16`/`F32` も SSD から直接展開可・GPU VRAM には載せません)* | `bench_collect_tieq1_calib`・`sd_server` *(無効化は `SD_GPU_ENGRAM_MODE=off`)* |
 | *(任意)* `DSpark`: `blk.{0..2}.ffn_*_exps.weight` | **`Q2_K`** *(密層 `Q8_0`, `markov_w{1,2}` `BF16`, ルータ/Norm/`conf_proj` `F32`)* | `sd_server --dspark` (`sd_dspark.cu`) |
 
 *（補足：独自ストリーミング変換等で `safetensors` から直接 `hot-{00..39}.bin`（`8,192 B/unit` MXFP4）を生成済みの場合は、下の `encode_ds41_v9_tieq1.sh` に `--skip-mxfp4 --mxfp4-dir /path/to/pack` を渡せば Stage 1 をスキップでき、`--gguf-dir` は密層＋Tokenizer＋`Q2_K` Engram スパインのみで動作します。）*
