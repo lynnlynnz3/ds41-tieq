@@ -37,7 +37,7 @@ SKIP_CALIB=0
 SKIP_TIEQ1=0
 SKIP_TXDR=0
 VERIFY_TXDR=1
-CACHE_GB="96.0"
+CACHE_GB="88.0"
 DRY_RUN=0
 
 usage() {
@@ -59,7 +59,7 @@ Optional flags:
   --no-ldlq            Use faster non-LDLQ TIEQ1x3 base encoder
   --no-eb64            Skip Stage 3B Rank-64 Gate/Up INT4 Eigen-Bypass (enabled by DEFAULT, +2.40 GiB)
   --orig-tieq-v1       Encode faithful Original TIEQ v1 (Q_L * blockdiag(H_64) + exact DP {4b LM, 2b E_8, 1b Sign}, ZERO Trellis, ZERO LDLQ, 97.25 GiB = 1.534 bpp eff)
-  --cache-gb F         RAM cache budget for calibration collection (default: 96.0)
+  --cache-gb F         RAM cache budget for calibration collection (default: 88.0)
   --no-verify          Skip inline GPU 0-error verification in Stage 4 (not recommended)
   --skip-mxfp4         Skip Stage 1 (reuse existing --mxfp4-dir)
   --skip-calib         Skip Stage 2 (reuse existing --calib)

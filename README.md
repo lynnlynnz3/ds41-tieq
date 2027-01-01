@@ -218,13 +218,14 @@ python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
   --outtype q8_0 \
   --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
 
-# Quantize ONLY blk.{1,14}.engram_embd.weight from Q8_0 (~208 GB) -> Q2_K (~64.8 GB),
-# while copying MXFP4 routed experts, Q8_0 dense weights, and BF16 routers/compressors verbatim:
+# Quantize ONLY the Engram table (per_layer_token_embd.weight in llama.cpp r853+,
+# or blk.{1,14}.engram_embd.weight in older r843) from ~208 GB -> Q2_K (~64.8 GB),
+# while keeping MXFP4 routed experts, Q8_0 dense weights, and BF16 routers/compressors:
 /path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
-  --tensor-type "engram_embd\.weight=q2_K" \
+  --tensor-type "(per_layer_token_embd|engram_embd)\.weight=q2_K" \
   --tensor-type "ffn_gate_inp\.weight=bf16" \
   --tensor-type "attn_compressor_(kv|gate)\.weight=bf16" \
-  --tensor-type "indexer\.proj\.weight=bf16" \
+  --tensor-type "indexer\.(attn_k|proj)\.weight=bf16" \
   /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf \
   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
   MXFP4_MOE

@@ -387,10 +387,10 @@ if [[ "${NEED_GGUF}" -eq 1 || "${NEED_DSPARK_EXPORT}" -eq 1 ]]; then
     # Note: DeepseekV41ForCausalLM automatically skips mtp.* (DSpark) and vision_tower by default; do NOT pass --no-nextn.
     run_cmd python3 "${CONVERT_PY}" "${HF_DIR}" --outtype q8_0 --outfile "${RAW_GGUF}"
     run_cmd "${QUANT_BIN}" --allow-requantize \
-      --tensor-type 'engram_embd\.weight=q2_K' \
+      --tensor-type '(per_layer_token_embd|engram_embd)\.weight=q2_K' \
       --tensor-type 'ffn_gate_inp\.weight=bf16' \
       --tensor-type 'attn_compressor_(kv|gate)\.weight=bf16' \
-      --tensor-type 'indexer\.proj\.weight=bf16' \
+      --tensor-type 'indexer\.(attn_k|proj)\.weight=bf16' \
       "${RAW_GGUF}" "${OUT_GGUF}.tmp" MXFP4_MOE
     run_cmd mv -f "${OUT_GGUF}.tmp" "${OUT_GGUF}"
     run_cmd rm -rf "${RAW_GGUF_DIR}"

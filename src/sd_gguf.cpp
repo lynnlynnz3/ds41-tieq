@@ -123,6 +123,32 @@ int parse_block_layer_index(const std::string& name) {
     return std::atoi(name.substr(4, dot2 - 4).c_str());
 }
 
+// sd_model / sd_attention の BF16 カーネルが直接読む軽量射影テンソル。
+// 新版 llama.cpp (DeepseekV41Model) は ffn_gate_inp.weight 等を F32 で出力するため、
+// ロード時に自動で BF16 へ丸め変換して互換性を保つ。
+bool should_auto_f32_to_bf16(const std::string& name) {
+    auto ends_with = [&](const char* suf) -> bool {
+        const size_t slen = std::strlen(suf);
+        return name.size() >= slen && name.compare(name.size() - slen, slen, suf) == 0;
+    };
+    return ends_with(".ffn_gate_inp.weight") ||
+           ends_with(".attn_compressor_kv.weight") ||
+           ends_with(".attn_compressor_gate.weight") ||
+           ends_with(".indexer.attn_k.weight") ||
+           ends_with(".indexer.proj.weight");
+}
+
+inline uint16_t f32_to_bf16_rne(float v) {
+    uint32_t u = 0;
+    std::memcpy(&u, &v, sizeof(u));
+    if ((u & 0x7F800000u) == 0x7F800000u && (u & 0x007FFFFFu) != 0u) {
+        return static_cast<uint16_t>((u >> 16) | 0x0040u);
+    }
+    const uint32_t lsb = (u >> 16) & 1u;
+    u += 0x7FFFu + lsb;
+    return static_cast<uint16_t>(u >> 16);
+}
+
 }  // namespace
 
 GgufGpuStore::~GgufGpuStore() {
@@ -296,14 +322,14 @@ bool GgufGpuStore::parse_shard_header(const std::string& path, int shard_idx, bo
         else if (key_is("attention.compress_ratios") && vt == kVtArray) ok = read_i32_vec(config_.compress_ratios);
         else if (key_is("swiglu_clamp_exp") && vt == kVtArray) ok = read_f32_vec(config_.swiglu_clamp_exp);
         else if (key_is("swiglu_clamp_shexp") && vt == kVtArray) ok = read_f32_vec(config_.swiglu_clamp_shexp);
-        else if (key == "deepseek41.engram.layer_ids" && vt == kVtArray) ok = read_i32_vec(config_.engram_layer_ids);
-        else if (key == "deepseek41.engram.head_count" && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_heads);
-        else if (key == "deepseek41.engram.key_length" && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_key_len);
-        else if (key == "deepseek41.engram.max_ngram_size" && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_max_ngram);
-        else if (key == "deepseek41.engram.pad_id" && (vt == kVtUInt32 || vt == kVtInt32)) ok = read_u32_as_int(config_.engram_pad_id);
-        else if (key == "deepseek41.engram.multipliers" && vt == kVtArray) ok = read_u64_vec(config_.engram_multipliers);
-        else if (key == "deepseek41.engram.primes" && vt == kVtArray) ok = read_u64_vec(config_.engram_primes);
-        else if (key == "deepseek41.engram.offsets" && vt == kVtArray) ok = read_u64_vec(config_.engram_offsets);
+        else if ((key == "deepseek41.engram.layer_ids" || key == "deepseek41.ple.layers") && vt == kVtArray) ok = read_i32_vec(config_.engram_layer_ids);
+        else if ((key == "deepseek41.engram.head_count" || key == "deepseek41.ple.heads_per_ngram") && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_heads);
+        else if ((key == "deepseek41.engram.key_length" || key == "deepseek41.embedding_length_per_layer_input") && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_key_len);
+        else if ((key == "deepseek41.engram.max_ngram_size" || key == "deepseek41.ple.ngram_size") && vt == kVtUInt32) ok = read_u32_as_int(config_.engram_max_ngram);
+        else if ((key == "deepseek41.engram.pad_id" || key == "deepseek41.engram.pad_token_id") && (vt == kVtUInt32 || vt == kVtInt32)) ok = read_u32_as_int(config_.engram_pad_id);
+        else if ((key == "deepseek41.engram.multipliers" || key == "deepseek41.ple.layer_multipliers") && vt == kVtArray) ok = read_u64_vec(config_.engram_multipliers);
+        else if ((key == "deepseek41.engram.primes" || key == "deepseek41.ple.head_vocab_sizes") && vt == kVtArray) ok = read_u64_vec(config_.engram_primes);
+        else if ((key == "deepseek41.engram.offsets" || key == "deepseek41.ple.head_offsets") && vt == kVtArray) ok = read_u64_vec(config_.engram_offsets);
         else if (key == "deepseek41.engram.token_map" && vt == kVtArray) ok = read_i32_vec(config_.engram_token_map);
         else if (key == "dflash.block_size" && (vt == kVtUInt32 || vt == kVtInt32)) ok = read_u32_as_int(config_.dflash_block_size);
         else if (key == "dflash.target_layers" && vt == kVtArray) ok = read_i32_vec(config_.dflash_target_layers);
@@ -392,11 +418,15 @@ bool GgufGpuStore::load_dense_to_gpu(const std::vector<std::string>& exclude_sub
     });
 
     std::vector<size_t> arena_offsets(selected.size(), 0);
+    std::vector<bool>   conv_f32_to_bf16(selected.size(), false);
     size_t total = 0;
     for (size_t i = 0; i < selected.size(); ++i) {
         total = static_cast<size_t>(align_up(total, kGpuTensorAlignBytes));
         arena_offsets[i] = total;
-        total += static_cast<size_t>(selected[i]->n_bytes);
+        const bool do_conv = (selected[i]->type == GgmlType::kF32) && should_auto_f32_to_bf16(selected[i]->name);
+        conv_f32_to_bf16[i] = do_conv;
+        total += do_conv ? static_cast<size_t>(selected[i]->n_bytes / 2u)
+                         : static_cast<size_t>(selected[i]->n_bytes);
     }
     total = static_cast<size_t>(align_up(total, kGpuTensorAlignBytes));
 
@@ -438,27 +468,56 @@ bool GgufGpuStore::load_dense_to_gpu(const std::vector<std::string>& exclude_sub
             open_shard = m->shard_idx;
         }
         uint8_t* dst_gpu = static_cast<uint8_t*>(d_arena_) + arena_offsets[i];
+        const bool do_conv = conv_f32_to_bf16[i];
         size_t done = 0;
-        while (done < static_cast<size_t>(m->n_bytes)) {
-            const size_t chunk = std::min(h_stage.size(), static_cast<size_t>(m->n_bytes) - done);
-            if (!pread_exact(fd, h_stage.data(), chunk, static_cast<off_t>(m->file_offset + done))) {
-                std::fprintf(stderr, "[sd_gguf] ERROR: pread failed for %s\n", m->name.c_str());
-                ::close(fd);
-                return false;
+        if (do_conv) {
+            std::vector<uint16_t> h_bf16;
+            size_t dst_done = 0;
+            while (done < static_cast<size_t>(m->n_bytes)) {
+                size_t chunk = std::min(h_stage.size(), static_cast<size_t>(m->n_bytes) - done);
+                chunk &= ~static_cast<size_t>(3u);
+                if (!pread_exact(fd, h_stage.data(), chunk, static_cast<off_t>(m->file_offset + done))) {
+                    std::fprintf(stderr, "[sd_gguf] ERROR: pread failed for %s\n", m->name.c_str());
+                    ::close(fd);
+                    return false;
+                }
+                const size_t n_f32 = chunk / 4u;
+                h_bf16.resize(n_f32);
+                const float* src_f32 = reinterpret_cast<const float*>(h_stage.data());
+                for (size_t j = 0; j < n_f32; ++j) h_bf16[j] = f32_to_bf16_rne(src_f32[j]);
+                const size_t bf16_bytes = n_f32 * 2u;
+                const cudaError_t cp_err = cudaMemcpy(dst_gpu + dst_done, h_bf16.data(), bf16_bytes, cudaMemcpyHostToDevice);
+                if (cp_err != cudaSuccess) {
+                    std::fprintf(stderr, "[sd_gguf] ERROR: cudaMemcpy failed for %s: %s\n",
+                                 m->name.c_str(), cudaGetErrorString(cp_err));
+                    ::close(fd);
+                    return false;
+                }
+                done += chunk;
+                dst_done += bf16_bytes;
             }
-            const cudaError_t cp_err = cudaMemcpy(dst_gpu + done, h_stage.data(), chunk, cudaMemcpyHostToDevice);
-            if (cp_err != cudaSuccess) {
-                std::fprintf(stderr, "[sd_gguf] ERROR: cudaMemcpy failed for %s: %s\n",
-                             m->name.c_str(), cudaGetErrorString(cp_err));
-                ::close(fd);
-                return false;
+        } else {
+            while (done < static_cast<size_t>(m->n_bytes)) {
+                const size_t chunk = std::min(h_stage.size(), static_cast<size_t>(m->n_bytes) - done);
+                if (!pread_exact(fd, h_stage.data(), chunk, static_cast<off_t>(m->file_offset + done))) {
+                    std::fprintf(stderr, "[sd_gguf] ERROR: pread failed for %s\n", m->name.c_str());
+                    ::close(fd);
+                    return false;
+                }
+                const cudaError_t cp_err = cudaMemcpy(dst_gpu + done, h_stage.data(), chunk, cudaMemcpyHostToDevice);
+                if (cp_err != cudaSuccess) {
+                    std::fprintf(stderr, "[sd_gguf] ERROR: cudaMemcpy failed for %s: %s\n",
+                                 m->name.c_str(), cudaGetErrorString(cp_err));
+                    ::close(fd);
+                    return false;
+                }
+                done += chunk;
             }
-            done += chunk;
         }
         GpuTensorView view{};
         view.d_ptr   = dst_gpu;
-        view.type    = m->type;
-        view.n_bytes = m->n_bytes;
+        view.type    = do_conv ? GgmlType::kBF16 : m->type;
+        view.n_bytes = do_conv ? (m->n_bytes / 2u) : m->n_bytes;
         for (int d = 0; d < 4; ++d) view.ne[d] = m->ne[d];
         gpu_tensors_[m->name] = view;
     }

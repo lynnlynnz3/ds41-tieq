@@ -218,13 +218,13 @@ python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
   --outtype q8_0 \
   --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
 
-# MXFP4 Expert・Q8_0 密層・BF16 ルータ/圧縮器をビット無改変コピーしたまま、
-# blk.{1,14}.engram_embd.weight のみ Q8_0 (~208 GB) -> Q2_K (~64.8 GB) へ量子化:
+# MXFP4 Expert・Q8_0 密層・BF16 ルータ/圧縮器を保持したまま、
+# Engram テーブル（新版 llama.cpp r853+ では per_layer_token_embd.weight、旧 r843 では blk.{1,14}.engram_embd.weight）のみ ~208 GB -> Q2_K (~64.8 GB) へ量子化:
 /path/to/llama.cpp/build/bin/llama-quantize --allow-requantize \
-  --tensor-type "engram_embd\.weight=q2_K" \
+  --tensor-type "(per_layer_token_embd|engram_embd)\.weight=q2_K" \
   --tensor-type "ffn_gate_inp\.weight=bf16" \
   --tensor-type "attn_compressor_(kv|gate)\.weight=bf16" \
-  --tensor-type "indexer\.proj\.weight=bf16" \
+  --tensor-type "indexer\.(attn_k|proj)\.weight=bf16" \
   /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf \
   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
   MXFP4_MOE
