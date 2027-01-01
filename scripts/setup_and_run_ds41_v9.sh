@@ -24,6 +24,7 @@ HF_DIR="${HF_DIR:-}"
 GGUF_DIR="${GGUF_DIR:-}"
 MXFP4_DIR="${MXFP4_DIR:-}"
 TIEQ1_DIR="${TIEQ1_DIR:-}"
+EB64_DIR="${EB64_DIR:-}"
 TXDR_DIR="${TXDR_DIR:-}"
 DSPARK_GGUF="${DSPARK_GGUF:-}"
 LLAMA_CPP_DIR="${LLAMA_CPP_DIR:-}"
@@ -74,7 +75,8 @@ Path options:
   --hf-dir DIR           Directory for official deepseek-ai/DeepSeek-V4.1-Flash-1214 safetensors
   --gguf-dir DIR         Directory for MXFP4-experts + Q2_K Engram GGUF shards
   --mxfp4-dir DIR        Temporary Stage-1 8 KiB MXFP4 staging dir (~271 GiB)
-  --tieq1-dir DIR        Output/existing Pure TIEQ1 + EB64 pack dir (99.43 GiB)
+  --tieq1-dir DIR        Output/existing Pure TIEQ1 pack dir (97.03 GiB; auto-loads eb64_u.bin if present)
+  --eb64-dir DIR         Optional separate Rank-64 Eigen-Bypass EB64 pack dir (2.40 GiB; sets SD_EIGEN_BYPASS_DIR)
   --txdr-dir DIR         Output/existing Bit-Exact TXDR-TIEQ1 residual pack dir (183.05 GiB)
   --dspark FILE          Path to DSpark Q2_K GGUF (optional; omit or pass --no-dspark to skip)
   --llama-cpp-dir DIR    Path to llama.cpp checkout (needed only if GGUF conversion runs)
@@ -106,6 +108,7 @@ while [[ $# -gt 0 ]]; do
     --gguf-dir)      GGUF_DIR="$2"; shift 2 ;;
     --mxfp4-dir)     MXFP4_DIR="$2"; shift 2 ;;
     --tieq1-dir)     TIEQ1_DIR="$2"; shift 2 ;;
+    --eb64-dir)      EB64_DIR="$2"; shift 2 ;;
     --txdr-dir)      TXDR_DIR="$2"; shift 2 ;;
     --dspark)        DSPARK_GGUF="$2"; shift 2 ;;
     --llama-cpp-dir) LLAMA_CPP_DIR="$2"; shift 2 ;;
@@ -164,9 +167,9 @@ tieq1_pack_ready() {
   local d="$1"
   [[ -n "${d}" && -s "${d}/hot-00.bin" && -s "${d}/hot-39.bin" ]] || return 1
   if [[ "${ORIG_TIEQ_V1}" -eq 1 ]]; then
-    [[ -s "${d}/tieq_v1_meta.bin" && -s "${d}/ql_int8.bin" ]]
+    [[ -s "${d}/meta-00.bin" && -s "${d}/meta-39.bin" ]]
   else
-    [[ -s "${d}/tieq1x3_m.bin" && -s "${d}/eb64_u.bin" && -s "${d}/eb64-39.bin" ]]
+    [[ -s "${d}/tieq1x3_m.bin" ]]
   fi
 }
 
@@ -271,6 +274,7 @@ else
   echo "  Stage 5 Launch : $( [[ ${NO_START} -eq 1 ]] && echo SKIP\ \(--no-start\) || echo RUN\ \(port=${PORT},\ daemon=${DAEMON_MODE},\ replace=${REPLACE_EXISTING}\) )"
   echo "  GGUF_DIR       : ${GGUF_DIR}"
   echo "  TIEQ1_DIR      : ${TIEQ1_DIR}"
+  echo "  EB64_DIR       : ${EB64_DIR:-<auto-detect in TIEQ1_DIR>}"
   echo "  TXDR_DIR       : ${TXDR_DIR:-<disabled>}"
   echo "  DSPARK_GGUF    : ${DSPARK_GGUF:-<disabled>}"
   echo "  TXDR_SECONDARY : ${TXDR_SECONDARY:-<standalone local SSD>}"
@@ -380,7 +384,8 @@ if [[ "${NEED_GGUF}" -eq 1 || "${NEED_DSPARK_EXPORT}" -eq 1 ]]; then
     OUT_GGUF="${GGUF_DIR}/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf"
     echo "[Stage 3/5] Converting official safetensors -> MXFP4-experts + Q2_K Engram GGUF..."
     run_cmd mkdir -p "${RAW_GGUF_DIR}" "${GGUF_DIR}"
-    run_cmd python3 "${CONVERT_PY}" "${HF_DIR}" --outtype q8_0 --no-nextn --outfile "${RAW_GGUF}"
+    # Note: DeepseekV41ForCausalLM automatically skips mtp.* (DSpark) and vision_tower by default; do NOT pass --no-nextn.
+    run_cmd python3 "${CONVERT_PY}" "${HF_DIR}" --outtype q8_0 --outfile "${RAW_GGUF}"
     run_cmd "${QUANT_BIN}" --allow-requantize \
       --tensor-type 'engram_embd\.weight=q2_K' \
       --tensor-type 'ffn_gate_inp\.weight=bf16' \
@@ -513,6 +518,9 @@ ENV_VARS=(
   "KL_LAYER=${KL_LAYER}"
   "SD_SERVER_BIN=${BIN_DIR}/sd_server"
 )
+if [[ -n "${EB64_DIR}" ]]; then
+  ENV_VARS+=("SD_EIGEN_BYPASS_DIR=${EB64_DIR}")
+fi
 
 echo "[Stage 5/5] Launching via $(basename "${LAUNCHER}") on port ${PORT} (CACHE_GB=${CACHE_GB})..."
 if [[ "${DRY_RUN}" -eq 1 ]]; then

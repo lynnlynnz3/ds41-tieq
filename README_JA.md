@@ -212,9 +212,10 @@ mkdir -p /path/to/ds41_1214_gguf_raw /path/to/ds41_1214_gguf
 
 # FP8 密層を Q8_0 化・ルータ/圧縮器を BF16・Norm 類を F32 のまま出力しつつ、
 # blk.{0..39}.ffn_{gate,up,down}_exps.weight をネイティブ GGML_TYPE_MXFP4 (type 39) で無劣化再パック:
+# （※ DeepseekV41ForCausalLM では mtp.* (DSpark) と vision_tower はデフォルトで自動除外されるため、
+#   --no-nextn は不要です。付与すると llama.cpp 側でエラーになるため外してください）
 python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
   --outtype q8_0 \
-  --no-nextn \
   --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
 
 # MXFP4 Expert・Q8_0 密層・BF16 ルータ/圧縮器をビット無改変コピーしたまま、

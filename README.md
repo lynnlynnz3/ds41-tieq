@@ -211,10 +211,11 @@ hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
 mkdir -p /path/to/ds41_1214_gguf_raw /path/to/ds41_1214_gguf
 
 # Converts FP8 dense weights -> Q8_0, keeps BF16 routers/compressors & F32 norms,
-# and repacks blk.{0..39}.ffn_{gate,up,down}_exps.weight natively as GGML_TYPE_MXFP4 (type 39):
+# and repacks blk.{0..39}.ffn_{gate,up,down}_exps.weight natively as GGML_TYPE_MXFP4 (type 39).
+# Note: DeepseekV41ForCausalLM automatically excludes mtp.* (DSpark) and vision_tower by default
+# (do NOT pass --no-nextn, which llama.cpp rejects for DeepseekV41ForCausalLM):
 python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
   --outtype q8_0 \
-  --no-nextn \
   --outfile /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf
 
 # Quantize ONLY blk.{1,14}.engram_embd.weight from Q8_0 (~208 GB) -> Q2_K (~64.8 GB),
