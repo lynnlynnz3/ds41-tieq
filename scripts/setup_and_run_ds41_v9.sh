@@ -391,6 +391,7 @@ if [[ "${NEED_GGUF}" -eq 1 || "${NEED_DSPARK_EXPORT}" -eq 1 ]]; then
       --tensor-type 'ffn_gate_inp\.weight=bf16' \
       --tensor-type 'attn_compressor_(kv|gate)\.weight=bf16' \
       --tensor-type 'indexer\.(attn_k|proj)\.weight=bf16' \
+      --tensor-type 'hc_(attn|ffn)_fn\.weight=f32' \
       "${RAW_GGUF}" "${OUT_GGUF}.tmp" MXFP4_MOE
     run_cmd mv -f "${OUT_GGUF}.tmp" "${OUT_GGUF}"
     run_cmd rm -rf "${RAW_GGUF_DIR}"

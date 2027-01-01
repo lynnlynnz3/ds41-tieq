@@ -226,6 +226,7 @@ python3 /path/to/llama.cpp/convert_hf_to_gguf.py /path/to/hf-ds41-1214 \
   --tensor-type "ffn_gate_inp\.weight=bf16" \
   --tensor-type "attn_compressor_(kv|gate)\.weight=bf16" \
   --tensor-type "indexer\.(attn_k|proj)\.weight=bf16" \
+  --tensor-type "hc_(attn|ffn)_fn\.weight=f32" \
   /path/to/ds41_1214_gguf_raw/ds41-1214-mxfp4-raw.gguf \
   /path/to/ds41_1214_gguf/DeepSeek-V4.1-Flash-1214-MXFP4-Q8_0.gguf \
   MXFP4_MOE
